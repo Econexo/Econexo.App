@@ -173,9 +173,11 @@ export const generateCT = (client: CompanyData, items: WasteItem[], certificateN
         const materialText = (type && desc && type.toLowerCase() !== desc.toLowerCase())
             ? `${type} - ${desc}`
             : (type || desc);
+        // Gestor al que se llevó el residuo, si el operario lo indicó al emitir.
+        const gestor = String((item as any).gestor_name || '').trim();
         const row: any[] = [
             String(idx + 1),
-            materialText.toUpperCase(),
+            (gestor ? `${materialText}\nDESTINO: ${gestor}` : materialText).toUpperCase(),
         ];
         if (idx === 0) {
             // Span the date cell across all item rows, vertically centered
@@ -1627,9 +1629,11 @@ export const generateCommunityCR = (
         const materialText = (type && desc && type.toLowerCase() !== desc.toLowerCase())
             ? `${type} - ${desc}`
             : (type || desc);
+        // Gestor al que se llevó el residuo, si el operario lo indicó al emitir.
+        const gestor = String((item as any).gestor_name || '').trim();
         const row: any[] = [
             String(idx + 1),
-            materialText.toUpperCase(),
+            (gestor ? `${materialText}\nDESTINO: ${gestor}` : materialText).toUpperCase(),
         ];
         if (idx === 0) {
             row.push({ content: receptionStr, rowSpan: items.length, styles: { valign: 'middle', halign: 'center' } });

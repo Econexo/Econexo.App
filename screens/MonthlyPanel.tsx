@@ -137,14 +137,18 @@ const MonthlyPanel: React.FC = () => {
         return { ...baseSummary, destinations: addTicketsToDestinations(baseSummary.destinations, delMes) };
     }, [baseSummary, tickets, period, companyFilter]);
     const previous = byPeriod.get(previousPeriod(period)) ?? emptySummary(previousPeriod(period));
-    const delta = monthOverMonth(summary.totalKg, previous.totalKg);
+    // "Recuperado" es solo lo valorizado: RESCON y relleno sanitario son
+    // disposición final y se muestran aparte, en el desglose por destino.
+    const recoveredKg = summary.destinations.valorizacion;
+    const previousRecoveredKg = previous.destinations.valorizacion;
+    const delta = monthOverMonth(recoveredKg, previousRecoveredKg);
 
     // Últimos 12 meses para la tendencia.
     const trend = useMemo(
         () => trailingPeriods(period, 12).map(key => ({
             key,
             label: MONTH_NAMES[Number(key.split('-')[1]) - 1].slice(0, 3),
-            kg: byPeriod.get(key)?.totalKg ?? 0,
+            kg: byPeriod.get(key)?.destinations.valorizacion ?? 0,
         })),
         [period, byPeriod],
     );
@@ -188,7 +192,7 @@ const MonthlyPanel: React.FC = () => {
         doc.setTextColor(30, 30, 30);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(28);
-        doc.text(`${fmt(summary.totalKg)} kg`, 14, 50);
+        doc.text(`${fmt(recoveredKg)} kg`, 14, 50);
         doc.setFontSize(9);
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(110, 110, 110);
@@ -381,7 +385,7 @@ const MonthlyPanel: React.FC = () => {
                             </p>
                             <div className="flex items-end gap-3 mt-2 flex-wrap">
                                 <p className="text-5xl font-display font-black text-primary leading-none tracking-tighter">
-                                    {fmt(summary.totalKg)}
+                                    {fmt(recoveredKg)}
                                 </p>
                                 <p className="text-lg font-black text-gray-400 dark:text-gray-500 mb-0.5">kg</p>
                                 {delta !== null && (
@@ -400,7 +404,7 @@ const MonthlyPanel: React.FC = () => {
                             </div>
                             <p className="text-[0.6875rem] text-gray-500 dark:text-gray-400 font-bold mt-2">
                                 {summary.docCount} certificado{summary.docCount === 1 ? '' : 's'} de transporte
-                                {delta !== null && ` · mes anterior: ${fmt(previous.totalKg)} kg`}
+                                {delta !== null && ` · mes anterior: ${fmt(previousRecoveredKg)} kg`}
                             </p>
                         </div>
 

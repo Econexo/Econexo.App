@@ -199,14 +199,14 @@ describe('closureTotalKg y closureToSheet', () => {
   const sheet = closureToSheet('GCR', '2026-09', companies);
   const values = sheet.rows.map(r => r.map(cellValue));
 
-  it('arma una fila por residuo, subtotal por empresa y total general, con kilos numéricos', () => {
+  it('arma una fila por residuo, subtotal por empresa y total general, con kilos 1.0 con punto', () => {
     expect(values[0]).toEqual(['Cierre mensual de residuos valorizados — Septiembre 2026']);
-    expect(values[1][0]).toBe('Gestor: GCR  ·  2 empresa(s)  ·  7,2 kg');
+    expect(values[1][0]).toBe('Gestor: GCR  ·  2 empresa(s)  ·  7.2 kg');
     expect(values[3]).toEqual(['Empresa', 'RUT', 'Residuo', 'Kg', 'N° CT']);
-    expect(values).toContainEqual(['Alfa SpA', '76.111.111-1', 'Cartón', 2, 'CT N°:001']);
-    expect(values).toContainEqual(['', '', 'Vidrio', 1.2, '']);
-    expect(values).toContainEqual(['', '', 'Subtotal', 3.2, '']);
-    expect(values.find(r => r[0] === 'TOTAL')?.[3]).toBe(7.2);
+    expect(values).toContainEqual(['Alfa SpA', '76.111.111-1', 'Cartón', '2.0', 'CT N°:001']);
+    expect(values).toContainEqual(['', '', 'Vidrio', '1.2', '']);
+    expect(values).toContainEqual(['', '', 'Subtotal', '3.2', '']);
+    expect(values.find(r => r[0] === 'TOTAL')?.[3]).toBe('7.2');
   });
 
   it('muestra cada empresa una sola vez, en una celda combinada sobre su bloque', () => {
@@ -215,8 +215,16 @@ describe('closureTotalKg y closureToSheet', () => {
     expect(sheet.merges).toEqual(expect.arrayContaining(['A5:A7', 'B5:B7', 'E5:E7']));
   });
 
+  it('no usa separador de miles: 1234.5, no 1.234,5', () => {
+    const grande = buildClosureCompanies([
+      retiro('2026-09-10', 'empA', [{ waste_type: 'Cartón', quantity: 1234.56 }]),
+    ], directory, '2026-09');
+    const filas = closureToSheet('GCR', '2026-09', grande).rows.map(r => r.map(cellValue));
+    expect(filas.find(r => r[0] === 'TOTAL')?.[3]).toBe('1234.5');
+  });
+
   it('limpia tabulaciones y saltos de línea en los textos', () => {
-    expect(values).toContainEqual(['Beta Ltda Sur', '1-9', 'Vidrio', 4, 'CT N°:002']);
+    expect(values).toContainEqual(['Beta Ltda Sur', '1-9', 'Vidrio', '4.0', 'CT N°:002']);
   });
 });
 
@@ -248,5 +256,70 @@ describe('solo lo valorizado va al gestor', () => {
 
   it('suma aparte lo que queda fuera, por destino', () => {
     expect(outsideClosureKg(docs, '2026-09')).toEqual({ rescon: 560, relleno_sanitario: 50 });
+  });
+});
+
+describe('gestor indicado en el CT', () => {
+  const docs = [
+    retiro('2026-09-10', 'empA', [
+      { waste_type: 'Cartón', quantity: 10, gestor_id: 'sorepa' } as any,
+      { waste_type: 'Plástico PET', quantity: 4 },
+      { waste_type: 'Escombros', quantity: 7, destination: 'rescon' },
+    ], { cert_number: 'CT N°:001' }),
+  ];
+
+  it('separa los residuos con gestor en su propia fila', () => {
+    const companies = buildClosureCompanies(docs, directory, '2026-09');
+    expect(companies.map(c => [c.fixedDestinationId ?? null, c.totalKg])).toEqual([[null, 4], ['sorepa', 10]]);
+    // Lo que no va al gestor se muestra una sola vez.
+    expect(companies.filter(c => c.outside).length).toBe(1);
+  });
+
+  it('manda el cartón a SOREPA aunque la empresa esté asignada a GCR', () => {
+    const companies = buildClosureCompanies(docs, directory, '2026-09');
+    const groups = groupByDestination(companies, { empA: 'gcr' });
+    expect(groups.get('sorepa')!.map(c => c.materials)).toEqual([[{ material: 'Cartón', kg: 10 }]]);
+    expect(groups.get('gcr')!.map(c => c.totalKg)).toEqual([4]);
+    // El mismo CT respalda los dos envíos.
+    expect(groups.get('sorepa')![0].certNumbers).toEqual(['CT N°:001']);
+  });
+
+  it('con «No incluir», el residuo con gestor fijo igual va a su gestor', () => {
+    const groups = groupByDestination(buildClosureCompanies(docs, directory, '2026-09'), { empA: null });
+    expect([...groups.keys()]).toEqual(['sorepa']);
+  });
+
+  it('si el gestor está desactivado, vuelve a la asignación por empresa', () => {
+    const companies = buildClosureCompanies(docs, directory, '2026-09', ['gcr']);
+    expect(companies).toHaveLength(1);
+    expect(companies[0].totalKg).toBe(14);
+  });
+
+  it('la asignación sugerida ignora las filas con gestor fijo', () => {
+    const companies = buildClosureCompanies(docs, directory, '2026-09');
+    expect(defaultAssignment(companies, [], ['gcr', 'sorepa'], '2026-09')).toEqual({ empA: null });
+  });
+
+  it('la huella cambia si un residuo cambia de gestor', () => {
+    const otro = [retiro('2026-09-10', 'empA', [
+      { waste_type: 'Cartón', quantity: 10, gestor_id: 'gcr' } as any,
+      { waste_type: 'Plástico PET', quantity: 4 },
+    ], { cert_number: 'CT N°:001' })];
+    expect(snapshotFingerprint(buildClosureCompanies(otro, directory, '2026-09')))
+      .not.toBe(snapshotFingerprint(buildClosureCompanies(docs, directory, '2026-09')));
+  });
+});
+
+describe('gestor del CT igual al asignado', () => {
+  it('la empresa aparece una sola vez en ese gestor, con los kilos sumados', () => {
+    const docs = [
+      retiro('2026-09-10', 'empA', [{ waste_type: 'Cartón', quantity: 10, gestor_id: 'gcr' } as any], { cert_number: 'CT N°:001' }),
+      retiro('2026-09-12', 'empA', [{ waste_type: 'Cartón', quantity: 5 }], { cert_number: 'CT N°:002' }),
+    ];
+    const groups = groupByDestination(buildClosureCompanies(docs, directory, '2026-09'), { empA: 'gcr' });
+    const gcr = groups.get('gcr')!;
+    expect(gcr).toHaveLength(1);
+    expect(gcr[0].materials).toEqual([{ material: 'Cartón', kg: 15 }]);
+    expect(gcr[0].certNumbers).toEqual(['CT N°:001', 'CT N°:002']);
   });
 });

@@ -10,6 +10,8 @@ import { supabase } from '../services/supabase';
 import { normalizeMaterialType, materialFactors, CO2_PER_TREE } from '../utils/materialCalculations';
 import { issueTransportCertificate } from '../services/certificateService';
 import { fetchActiveTransportistas, TransportistaOption } from '../services/transportistas';
+import { fetchActiveDestinations } from '../services/monthlyClosureService';
+import GestorPicker, { withGestor, type GestorOption } from '../components/admin/GestorPicker';
 import { WASTE_CATEGORIES } from '../components/admin/types';
 import { summarizeByDestination, WASTE_DESTINATIONS, defaultDestinationFor, isValorized } from '../utils/wasteClassification';
 import { formatKg } from '../utils/formatKg';
@@ -36,6 +38,8 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({
     totalRecuperado: 0,
+    // Solo lo valorizado: lo que va a RESCON o relleno no ahorra agua ni energía.
+    totalValorizado: 0,
     co2Evitado: 0,
     metaRep: 0,
     ecoPoints: 0,
@@ -63,6 +67,9 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
   // Transportista del retiro: su resolución sanitaria es la que declara el CT.
   const [transportistas, setTransportistas] = useState<TransportistaOption[]>([]);
   const [selectedTransportistaId, setSelectedTransportistaId] = useState('');
+  // Gestor al que se llevó lo valorizado; se mantiene entre ítems del retiro.
+  const [gestores, setGestores] = useState<GestorOption[]>([]);
+  const [ctGestorId, setCtGestorId] = useState('');
   const [selectedClient, setSelectedClient] = useState<any>(null);
   // State for multiple items
   const [wasteItems, setWasteItems] = useState<any[]>([]);
@@ -175,7 +182,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
 
   const handleAddWasteItem = () => {
     if (!currentWaste.waste_type || !currentWaste.quantity) return;
-    setWasteItems([...wasteItems, { ...currentWaste, quantity: Number(currentWaste.quantity) }]);
+    setWasteItems([...wasteItems, withGestor({ ...currentWaste, quantity: Number(currentWaste.quantity) }, ctGestorId, gestores)]);
     // Reset fields for next item
     setCurrentWaste({
       waste_type: '',
@@ -200,6 +207,9 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
       setSelectedTransportistaId(prev =>
         prev && list.some(t => t.id === prev) ? prev : (list[0]?.id || ''));
     });
+    fetchActiveDestinations()
+      .then(list => { if (!cancelled) setGestores(list); })
+      .catch(err => console.error('No se pudieron cargar los gestores:', err));
     return () => { cancelled = true; };
   }, [showWithdrawalModal]);
 
@@ -411,8 +421,9 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
 
       setStats({
         totalRecuperado: total,
+        totalValorizado: destTotals.valorizacion,
         co2Evitado: Number(totalCO2.toFixed(1)),
-        metaRep: Math.min(Math.round((total / 1000) * 100), 100),
+        metaRep: Math.min(Math.round((destTotals.valorizacion / 1000) * 100), 100),
         ecoPoints: currentPoints,
         tendencia: chartData,
         breakdown: breakdown
@@ -570,6 +581,8 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
         const details = doc.metadata?.waste_details;
         const items = Array.isArray(details) ? details : details ? [details] : [];
         items.forEach((item: any) => {
+          // Igual que el año en curso: se compara solo lo valorizado.
+          if (!isValorized(item)) return;
           const qty = Number(item.quantity) || 0;
           prevTotalKg += qty;
           const cat = normalizeMaterialType(item);
@@ -617,7 +630,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
     {
       id: 'water',
       label: 'Agua Ahorrada (L)',
-      value: Math.floor(stats.totalRecuperado * 26.5),
+      value: Math.floor(stats.totalValorizado * 26.5),
       icon: 'water_drop',
       color: 'text-blue-500',
       bg: 'bg-blue-50',
@@ -626,7 +639,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
     {
       id: 'energy',
       label: 'Energía Ahorrada (kWh)',
-      value: Math.floor(stats.totalRecuperado * 4.2),
+      value: Math.floor(stats.totalValorizado * 4.2),
       icon: 'bolt',
       color: 'text-yellow-500',
       bg: 'bg-yellow-50',
@@ -780,7 +793,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
                     <div key={idx} className="flex justify-between items-center p-3 bg-gray-50 rounded-xl border border-gray-100">
                       <div className="text-xs">
                         <p className="font-bold text-gray-800">{item.quantity} {item.unit} - {item.waste_type}</p>
-                        <p className="text-gray-400">{item.description}</p>
+                        <p className="text-gray-400">{item.gestor_name ? `→ ${item.gestor_name}${item.description ? ' · ' : ''}` : ''}{item.description}</p>
                       </div>
                       <button onClick={() => handleRemoveWasteItem(idx)} className="text-gray-400 hover:text-red-500"><span className="material-symbols-outlined">delete</span></button>
                     </div>
@@ -812,6 +825,14 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
                         })}
                       </div>
                     </div>
+                    {(currentWaste.destination || defaultDestinationFor(currentWaste.waste_type)) === 'valorizacion' && (
+                      <GestorPicker
+                        gestores={gestores}
+                        value={ctGestorId}
+                        onChange={setCtGestorId}
+                        className="w-full bg-white border border-gray-200 rounded-lg py-2 px-3 text-xs font-bold text-gray-800 outline-none"
+                      />
+                    )}
                     <input type="text" placeholder="Descripción" className="w-full bg-white border border-gray-200 rounded-lg py-2 px-3 text-xs font-bold text-gray-800 outline-none" value={currentWaste.description} onChange={(e) => setCurrentWaste({ ...currentWaste, description: e.target.value })} />
                     <div className="grid grid-cols-2 gap-3">
                       <input type="number" placeholder="Cant." className="w-full bg-white border border-gray-200 rounded-lg py-2 px-3 text-xs font-bold text-gray-800 outline-none" value={currentWaste.quantity} onChange={(e) => setCurrentWaste({ ...currentWaste, quantity: e.target.value })} />
@@ -1282,7 +1303,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
                 {
                   label: 'Kg Reciclados',
                   icon: 'recycling',
-                  curr: stats.totalRecuperado,
+                  curr: stats.totalValorizado,
                   prev: prevYearMetrics.totalKg,
                   unit: 'kg',
                   format: (v: number) => v.toLocaleString('es-CL'),
@@ -1298,7 +1319,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
                 {
                   label: 'Agua Ahorrada',
                   icon: 'water_drop',
-                  curr: stats.totalRecuperado * 15,
+                  curr: stats.totalValorizado * 15,
                   prev: prevYearMetrics.water,
                   unit: 'L',
                   format: (v: number) => v.toLocaleString('es-CL'),
@@ -1306,7 +1327,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isLeyRep }) => {
                 {
                   label: 'Energía Ahorrada',
                   icon: 'bolt',
-                  curr: stats.totalRecuperado * 4.2,
+                  curr: stats.totalValorizado * 4.2,
                   prev: prevYearMetrics.energy,
                   unit: 'kWh',
                   format: (v: number) => v.toLocaleString('es-CL'),
