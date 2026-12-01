@@ -34,6 +34,8 @@ interface Document {
     withdrawal_date?: string;
     /** Transportista con que se emitió: de aquí sale su resolución sanitaria. */
     transporter?: { name?: string; rut?: string; resolution?: string };
+    /** Destinos autorizados que eligió el admin al emitir el CGM. */
+    destinations?: { name: string; rut: string; resolution: string }[];
   };
 }
 
@@ -223,7 +225,10 @@ const Documents: React.FC = () => {
           month,
           year,
           action,
-          doc.metadata?.cgm_number
+          doc.metadata?.cgm_number,
+          // Los destinos que eligió el admin al emitir. Sin esto el PDF caía en
+          // la lista fija antigua y el cliente veía gestores que no eran los suyos.
+          doc.metadata?.destinations
         );
       } else {
         generateCT(

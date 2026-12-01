@@ -3,6 +3,7 @@ import { AdminUserProfile, WasteItem, WASTE_CATEGORIES } from './types';
 import { WASTE_DESTINATIONS, defaultDestinationFor, DESTINATION_LABELS } from '../../utils/wasteClassification';
 import type { WasteDestination } from '../../utils/wasteClassification';
 import type { TransportistaOption } from '../../services/transportistas';
+import GestorPicker, { type GestorOption } from './GestorPicker';
 
 interface CurrentWaste {
     waste_type: string;
@@ -27,6 +28,10 @@ interface GenerateCRModalProps {
     transportistas: TransportistaOption[];
     selectedTransportistaId: string;
     onTransportistaChange: (id: string) => void;
+    /** Gestores activos (Destinos CGM) para indicar a dónde fue lo valorizado. */
+    gestores: GestorOption[];
+    gestorId: string;
+    onGestorChange: (id: string) => void;
     onGenerate: () => void;
     onClose: () => void;
 }
@@ -47,6 +52,9 @@ const GenerateCRModal: React.FC<GenerateCRModalProps> = ({
     transportistas,
     selectedTransportistaId,
     onTransportistaChange,
+    gestores,
+    gestorId,
+    onGestorChange,
 }) => {
     if (!show || !selectedUser) return null;
 
@@ -128,6 +136,7 @@ const GenerateCRModal: React.FC<GenerateCRModalProps> = ({
                                             <p className="text-gray-500 text-[0.625rem]">
                                                 {DESTINATION_LABELS[(item as any).destination as WasteDestination]
                                                     ?? DESTINATION_LABELS[defaultDestinationFor(item.waste_type)]}
+                                                {(item as any).gestor_name ? ` → ${(item as any).gestor_name}` : ''}
                                                 {item.description ? ` · ${item.description}` : ''}
                                             </p>
                                         </div>
@@ -181,6 +190,14 @@ const GenerateCRModal: React.FC<GenerateCRModalProps> = ({
                                     })}
                                 </div>
                             </div>
+                            {(currentWaste.destination || defaultDestinationFor(currentWaste.waste_type)) === 'valorizacion' && (
+                                <GestorPicker
+                                    gestores={gestores}
+                                    value={gestorId}
+                                    onChange={onGestorChange}
+                                    className="w-full bg-transparent border border-gray-300 rounded-xl px-4 py-3 outline-none font-bold text-gray-900"
+                                />
+                            )}
                             <input
                                 className="w-full bg-transparent border border-gray-300 rounded-xl px-4 py-3 outline-none font-bold text-gray-900"
                                 placeholder="Descripción"

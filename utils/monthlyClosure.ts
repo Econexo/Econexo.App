@@ -5,7 +5,7 @@
 import { monthRange, isWithin } from './dateRange';
 import { wasteItemsOf, parseQuantity, destinationOf, type WasteDestination } from './wasteClassification';
 import { normalizeMaterialType } from './materialCalculations';
-import { sumTruncated, truncateTo, formatKg } from './formatKg';
+import { sumTruncated, truncateTo } from './formatKg';
 import type { XlsxCell, XlsxSheet, XlsxStyle } from './xlsx';
 import { toTransportLabel } from './documentTypes';
 import { periodLabel } from './monthlyBreakdown';
@@ -56,6 +56,11 @@ export interface ClosureCompany {
    * relleno). Solo informativo; no suma en `totalKg`. Ausente en cierres viejos.
    */
   outside?: ClosureOutside[];
+  /**
+   * Gestor que el CT ya indica para estos residuos. Va a ese gestor sin pasar
+   * por la asignación por empresa. Ausente = lo decide el cierre.
+   */
+  fixedDestinationId?: string;
 }
 
 /** Fila de `monthly_closures`. */
@@ -86,89 +91,135 @@ export const companyIdOf = (doc: ClosureDoc): string =>
 const byText = (a: string, b: string) => a.localeCompare(b, 'es', { numeric: true });
 
 /**
+ * Gestor que el CT indica para un residuo (lo elige el operario al emitir).
+ * null si no lo indica: los CT anteriores a este campo, o "por definir".
+ */
+export function gestorIdOf(item: any): string | null {
+  const id = item?.gestor_id;
+  return typeof id === 'string' && id.trim() ? id : null;
+}
+
+/** Identifica una fila del cierre: una empresa, o una empresa con gestor fijo. */
+export const closureEntryKey = (c: Pick<ClosureCompany, 'companyId' | 'fixedDestinationId'>): string =>
+  c.fixedDestinationId ? `${c.companyId}@${c.fixedDestinationId}` : c.companyId;
+
+/**
  * Empresas del mes con lo que se envía al gestor.
  *
  * Solo entra lo VALORIZADO: el gestor (GCR) certifica valorización, y lo que el
  * CT marca como RESCON o relleno sanitario se va a otro lado. Si se sumara, el
  * cierre no cuadra con el que devuelve el gestor (pasó con la madera a RESCON).
  * Eso queda aparte en `outside`, para que se vea por qué no está.
+ *
+ * Si el CT dice a qué gestor fue cada residuo (cartón a SOREPA, plástico a
+ * GCR), esos kilos salen en una fila propia con `fixedDestinationId` y van a
+ * ese gestor. Antes la empresa entera iba al gestor que se le asignara, y el
+ * cartón llevado a SOREPA terminaba en el cierre de GCR. `activeGestorIds`
+ * descarta gestores desactivados: sus residuos vuelven a la asignación normal.
  */
 export function buildClosureCompanies(
   docs: ClosureDoc[],
   directory: Record<string, CompanyInfo>,
   periodKey: string,
+  activeGestorIds?: string[],
 ): ClosureCompany[] {
   const [year, month] = periodKey.split('-').map(Number);
   const range = monthRange(year, month - 1);
+  const active = activeGestorIds ? new Set(activeGestorIds) : null;
 
-  const buckets = new Map<string, {
+  type Bucket = {
+    companyId: string;
+    fixed: string | null;
     isManual: boolean;
     // Cantidades por material, sin sumar: se truncan una a una, como en el CT.
     quantities: Record<string, number[]>;
-    outside: Record<string, { material: string; destination: ClosureOutside['destination']; qtys: number[] }>;
     certs: Set<string>;
-  }>();
+  };
+  type OutsideAcc = Record<string, { material: string; destination: ClosureOutside['destination']; qtys: number[] }>;
+  const buckets = new Map<string, Bucket>();
+  // Lo que no va a ningún gestor, por empresa (no por fila).
+  const outsideByCompany = new Map<string, OutsideAcc>();
 
   for (const doc of docs) {
     if (!isWithin(doc.created_at, range)) continue;
 
     const lines = wasteItemsOf(doc)
-      .map(item => ({
-        material: normalizeMaterialType(item),
-        qty: parseQuantity(item?.quantity),
-        destination: destinationOf(item),
-      }))
+      .map(item => {
+        const gestor = gestorIdOf(item);
+        return {
+          material: normalizeMaterialType(item),
+          qty: parseQuantity(item?.quantity),
+          destination: destinationOf(item),
+          gestor: gestor && (!active || active.has(gestor)) ? gestor : null,
+        };
+      })
       .filter(l => l.qty > 0);
     if (lines.length === 0) continue;
 
     const id = companyIdOf(doc);
-    let bucket = buckets.get(id);
-    if (!bucket) {
-      bucket = { isManual: !!doc.metadata?.unregistered_client_id, quantities: {}, outside: {}, certs: new Set() };
-      buckets.set(id, bucket);
-    }
-    let sendsSomething = false;
-    for (const { material, qty, destination } of lines) {
-      if (destination === 'valorizacion') {
-        (bucket.quantities[material] ??= []).push(qty);
-        sendsSomething = true;
-      } else {
-        const key = `${destination}|${material}`;
-        (bucket.outside[key] ??= { material, destination, qtys: [] }).qtys.push(qty);
-      }
-    }
-    // El CT va al gestor solo si lleva algo valorizado.
+    const isManual = !!doc.metadata?.unregistered_client_id;
     const cert = toTransportLabel(doc.metadata?.cert_number);
-    if (cert && sendsSomething) bucket.certs.add(cert);
+    for (const { material, qty, destination, gestor } of lines) {
+      if (destination !== 'valorizacion') {
+        const outside = outsideByCompany.get(id) ?? {};
+        outsideByCompany.set(id, outside);
+        const key = `${destination}|${material}`;
+        (outside[key] ??= { material, destination, qtys: [] }).qtys.push(qty);
+        continue;
+      }
+      const key = closureEntryKey({ companyId: id, fixedDestinationId: gestor ?? undefined });
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { companyId: id, fixed: gestor, isManual, quantities: {}, certs: new Set() };
+        buckets.set(key, bucket);
+      }
+      (bucket.quantities[material] ??= []).push(qty);
+      // El CT va a cada gestor al que mandó algo valorizado.
+      if (cert) bucket.certs.add(cert);
+    }
   }
 
   const companies: ClosureCompany[] = [];
-  for (const [companyId, bucket] of buckets) {
-    const info = directory[companyId];
+  for (const bucket of buckets.values()) {
+    const info = directory[bucket.companyId];
     const materials = Object.entries(bucket.quantities)
       .map(([material, qtys]) => ({ material, kg: sumTruncated(qtys) }))
       .filter(m => m.kg > 0)
       .sort((a, b) => b.kg - a.kg || byText(a.material, b.material));
-    const outside = Object.values(bucket.outside)
-      .map(o => ({ material: o.material, destination: o.destination, kg: sumTruncated(o.qtys) }))
-      .filter(o => o.kg > 0)
-      .sort((a, b) => b.kg - a.kg || byText(a.material, b.material));
-    // Sin nada valorizado, la empresa no tiene qué mandar al gestor.
+    // Sin nada valorizado, la fila no tiene qué mandar al gestor.
     if (materials.length === 0) continue;
 
     companies.push({
-      companyId,
+      companyId: bucket.companyId,
       name: info?.name || UNKNOWN_COMPANY_NAME,
       rut: info?.rut || '',
       isManual: info?.isManual ?? bucket.isManual,
       materials,
       totalKg: sumTruncated(materials.map(m => m.kg)),
       certNumbers: [...bucket.certs].sort(byText),
-      ...(outside.length > 0 ? { outside } : {}),
+      ...(bucket.fixed ? { fixedDestinationId: bucket.fixed } : {}),
     });
   }
 
-  return companies.sort((a, b) => byText(a.name, b.name));
+  // Filas de la misma empresa juntas, primero la que decide el cierre.
+  companies.sort((a, b) =>
+    byText(a.name, b.name)
+    || a.companyId.localeCompare(b.companyId)
+    || (a.fixedDestinationId ?? '').localeCompare(b.fixedDestinationId ?? ''));
+
+  // Lo que no va al gestor se muestra una vez por empresa, en su primera fila.
+  const shown = new Set<string>();
+  for (const company of companies) {
+    if (shown.has(company.companyId)) continue;
+    shown.add(company.companyId);
+    const outside = Object.values(outsideByCompany.get(company.companyId) ?? {})
+      .map(o => ({ material: o.material, destination: o.destination, kg: sumTruncated(o.qtys) }))
+      .filter(o => o.kg > 0)
+      .sort((a, b) => b.kg - a.kg || byText(a.material, b.material));
+    if (outside.length > 0) company.outside = outside;
+  }
+
+  return companies;
 }
 
 /** Kilos del mes que NO van al gestor, por destino, de todas las empresas. */
@@ -187,16 +238,39 @@ export function outsideClosureKg(docs: ClosureDoc[], periodKey: string): Record<
   return { rescon: sumTruncated(qtys.rescon), relleno_sanitario: sumTruncated(qtys.relleno_sanitario) };
 }
 
+/** Une dos filas de la misma empresa que van al mismo gestor. */
+function mergeRows(a: ClosureCompany, b: ClosureCompany): ClosureCompany {
+  const kg = new Map<string, number[]>();
+  for (const m of [...a.materials, ...b.materials]) kg.set(m.material, [...(kg.get(m.material) ?? []), m.kg]);
+  const materials = [...kg]
+    .map(([material, values]) => ({ material, kg: sumTruncated(values) }))
+    .sort((x, y) => y.kg - x.kg || byText(x.material, y.material));
+  const { fixedDestinationId: _drop, ...base } = a;
+  const outside = a.outside ?? b.outside;
+  return {
+    ...base,
+    materials,
+    totalKg: sumTruncated(materials.map(m => m.kg)),
+    certNumbers: [...new Set([...a.certNumbers, ...b.certNumbers])].sort(byText),
+    ...(outside ? { outside } : {}),
+  };
+}
+
 export function groupByDestination(
   companies: ClosureCompany[],
   assignment: Assignment,
 ): Map<string, ClosureCompany[]> {
   const groups = new Map<string, ClosureCompany[]>();
   for (const company of companies) {
-    const dest = assignment[company.companyId];
+    // El gestor que dice el CT manda sobre el que se le asigne a la empresa.
+    const dest = company.fixedDestinationId ?? assignment[company.companyId];
     if (!dest) continue;
     const list = groups.get(dest) ?? [];
-    list.push(company);
+    // Si la empresa ya va a este gestor por otra fila, se fusionan: el gestor
+    // debe verla una sola vez.
+    const same = list.findIndex(c => c.companyId === company.companyId);
+    if (same >= 0) list[same] = mergeRows(list[same], company);
+    else list.push(company);
     groups.set(dest, list);
   }
   return groups;
@@ -220,7 +294,9 @@ export function defaultAssignment(
 
   const out: Assignment = {};
   for (const company of companies) {
-    const last = ordered.find(c => c.companies.some(x => x.companyId === company.companyId));
+    // Las filas con gestor fijo no se asignan.
+    if (company.fixedDestinationId) continue;
+    const last = ordered.find(c => c.companies.some(x => x.companyId === company.companyId && !x.fixedDestinationId));
     out[company.companyId] = last && active.has(last.destination_id) ? last.destination_id : null;
   }
   return out;
@@ -241,9 +317,9 @@ export function staleDestinationIds(
 /** Huella estable del mes: cambia si cambia un kilo, un residuo o un CT. */
 export function snapshotFingerprint(companies: ClosureCompany[]): string {
   const canonical = [...companies]
-    .sort((a, b) => a.companyId.localeCompare(b.companyId))
+    .sort((a, b) => closureEntryKey(a).localeCompare(closureEntryKey(b)))
     .map(c => [
-      c.companyId,
+      closureEntryKey(c),
       [...c.materials].sort((a, b) => a.material.localeCompare(b.material)).map(m => [m.material, m.kg]),
       [...c.certNumbers].sort(),
     ]);
@@ -264,7 +340,13 @@ const GREEN_SOFT = 'EBF2E6';
 const COMPANY_BG = 'F7FAF5';
 const LINE = 'C9D6C0';
 const GREY = '6B7280';
-const KG_FORMAT = '#,##0.0';
+
+/**
+ * Kilos del Excel del cierre como texto con punto decimal y sin separador de
+ * miles: 1234.5, 2.0. GCR los pide así, y un número de Excel no sirve porque
+ * Excel en español lo muestra con coma (1.234,5) por más formato que lleve.
+ */
+export const closureKgText = (kg: number): string => truncateTo(kg).toFixed(1);
 
 /**
  * Hoja del Excel (.xlsx) que se envía a un gestor.
@@ -285,7 +367,7 @@ export function closureToSheet(
 
   const rows: XlsxCell[][] = [
     [{ v: `Cierre mensual de residuos valorizados — ${periodLabel(periodKey)}`, s: { bold: true, size: 16, color: GREEN, valign: 'center' } }],
-    [{ v: `Gestor: ${cell(destinationName)}  ·  ${companies.length} empresa(s)  ·  ${formatKg(total)} kg`, s: { size: 11, color: GREY } }],
+    [{ v: `Gestor: ${cell(destinationName)}  ·  ${companies.length} empresa(s)  ·  ${closureKgText(total)} kg`, s: { size: 11, color: GREY } }],
     [],
     ['Empresa', 'RUT', 'Residuo', 'Kg', 'N° CT'].map((v, i) => ({
       v, s: { bold: true, color: 'FFFFFF', fill: GREEN, border: GREEN, valign: 'center' as const, align: i === 3 ? 'right' as const : 'center' as const },
@@ -301,7 +383,7 @@ export function closureToSheet(
         { v: i === 0 ? cell(c.name) : '', s: { ...box, bold: true, wrap: true, align: 'center', fill: COMPANY_BG } },
         { v: i === 0 ? cell(c.rut) : '', s: { ...box, align: 'center', fill: COMPANY_BG } },
         { v: cell(m.material), s: box },
-        { v: truncateTo(m.kg), s: { ...box, numFmt: KG_FORMAT } },
+        { v: closureKgText(m.kg), s: { ...box, align: 'right' } },
         { v: i === 0 ? c.certNumbers.join('\n') : '', s: { ...box, align: 'center', wrap: true, color: GREY, size: 10 } },
       ]);
     });
@@ -309,7 +391,7 @@ export function closureToSheet(
       { v: '', s: { ...box, fill: COMPANY_BG } },
       { v: '', s: { ...box, fill: COMPANY_BG } },
       { v: 'Subtotal', s: { ...box, bold: true, fill: GREEN_SOFT, align: 'right' } },
-      { v: truncateTo(c.totalKg), s: { ...box, bold: true, fill: GREEN_SOFT, numFmt: KG_FORMAT } },
+      { v: closureKgText(c.totalKg), s: { ...box, bold: true, fill: GREEN_SOFT, align: 'right' } },
       { v: '', s: box },
     ]);
     // Empresa, RUT y CT ocupan todo el bloque: residuos + subtotal.
@@ -322,7 +404,7 @@ export function closureToSheet(
   const totalStyle = { bold: true, size: 12, color: 'FFFFFF', fill: GREEN, border: GREEN, valign: 'center' as const };
   const totalRow = blank(totalStyle);
   totalRow[0] = { v: 'TOTAL', s: totalStyle };
-  totalRow[3] = { v: total, s: { ...totalStyle, numFmt: KG_FORMAT } };
+  totalRow[3] = { v: closureKgText(total), s: { ...totalStyle, align: 'right' } };
   rowHeights[rows.length] = 22;
   merges.push(`A${rows.length + 1}:C${rows.length + 1}`);
   rows.push(totalRow);
@@ -330,7 +412,7 @@ export function closureToSheet(
   rows.push([]);
   merges.push(`A${rows.length + 1}:E${rows.length + 1}`);
   rows.push([{
-    v: 'Solo residuos con destino valorización. Kilos truncados a un decimal, igual que en los certificados de transporte. Generado por EcoNexo.',
+    v: 'Solo residuos con destino valorización. Kilos truncados a un decimal, con punto decimal, igual que en los certificados de transporte. Generado por EcoNexo.',
     s: { italic: true, size: 9, color: GREY },
   }]);
 

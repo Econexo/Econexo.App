@@ -22,6 +22,7 @@ import MonthlyGenModal, { CgmDestinationOption } from '../components/admin/Month
 import CgmDestinationsManager from '../components/admin/CgmDestinationsManager';
 import TransportistasManager from '../components/admin/TransportistasManager';
 import UploadDocumentModal from '../components/admin/UploadDocumentModal';
+import { withGestor } from '../components/admin/GestorPicker';
 import GenerateCRModal from '../components/admin/GenerateCRModal';
 import PendingDocsList from '../components/admin/PendingDocsList';
 import SupportTicketsList from '../components/admin/SupportTicketsList';
@@ -55,7 +56,10 @@ const Admin: React.FC = () => {
     // CR modal state
     const [wasteItems, setWasteItems] = useState<WasteItem[]>([]);
     const [withdrawalDate, setWithdrawalDate] = useState<string>(todayLocalDate());
-    const [currentWaste, setCurrentWaste] = useState({ waste_type: '', description: '', quantity: '', unit: 'Kg' });
+    const [currentWaste, setCurrentWaste] = useState<{ waste_type: string; description: string; quantity: string; unit: string; destination?: string }>({ waste_type: '', description: '', quantity: '', unit: 'Kg' });
+    // Gestor al que se llevó lo valorizado. Se mantiene entre ítems: lo normal
+    // es que varios residuos del retiro vayan al mismo.
+    const [ctGestorId, setCtGestorId] = useState('');
 
     // Monthly gen state
     const [selectedMonthGen, setSelectedMonthGen] = useState(new Date().getMonth());
@@ -192,7 +196,7 @@ const Admin: React.FC = () => {
 
     const handleAddWasteItem = () => {
         if (!currentWaste.waste_type || !currentWaste.quantity) return;
-        setWasteItems([...wasteItems, { ...currentWaste, quantity: Number(currentWaste.quantity) }]);
+        setWasteItems([...wasteItems, withGestor({ ...currentWaste, quantity: Number(currentWaste.quantity) }, ctGestorId, cgmDestinations)]);
         setCurrentWaste({ waste_type: '', description: '', quantity: '', unit: 'Kg' });
     };
 
@@ -555,6 +559,9 @@ const Admin: React.FC = () => {
                     transportistas={transportistas}
                     selectedTransportistaId={selectedTransportistaId}
                     onTransportistaChange={setSelectedTransportistaId}
+                    gestores={cgmDestinations}
+                    gestorId={ctGestorId}
+                    onGestorChange={setCtGestorId}
                 />
 
                 {/* Quick Actions */}

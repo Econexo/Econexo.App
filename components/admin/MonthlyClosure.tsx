@@ -7,6 +7,7 @@ import { periodLabel } from '../../utils/monthlyBreakdown';
 import { DESTINATION_LABELS } from '../../utils/wasteClassification';
 import {
   buildClosureCompanies,
+  closureEntryKey,
   closureTotalKg,
   defaultAssignment,
   groupByDestination,
@@ -63,9 +64,11 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
 
   useEffect(() => { load(); }, []);
 
+  // Los residuos cuyo CT ya dice a qué gestor fueron salen en filas aparte y
+  // van directo a ese gestor (si sigue activo).
   const companies = useMemo(
-    () => buildClosureCompanies(docs, directory, period),
-    [docs, directory, period],
+    () => buildClosureCompanies(docs, directory, period, destinations.map(d => d.id)),
+    [docs, directory, period, destinations],
   );
   const fingerprint = useMemo(() => snapshotFingerprint(companies), [companies]);
   const outside = useMemo(() => outsideClosureKg(docs, period), [docs, period]);
@@ -80,7 +83,7 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
   }, [companies, closures, destinations, period]);
 
   const groups = useMemo(() => groupByDestination(companies, assignment), [companies, assignment]);
-  const excluded = companies.filter(c => !assignment[c.companyId]);
+  const excluded = companies.filter(c => !c.fixedDestinationId && !assignment[c.companyId]);
 
   const closedAt = periodClosures[0]?.closed_at;
   const changedSinceClose = periodClosures.length > 0 && periodClosures[0].fingerprint !== fingerprint;
@@ -160,11 +163,16 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
 
       {/* ── Empresas ── */}
       <div className={`${card} divide-y divide-gray-100 dark:divide-white/5`}>
-        {companies.map(c => (
-          <div key={c.companyId} className="p-4 space-y-2">
+        {companies.map(c => {
+          const key = closureEntryKey(c);
+          const fixedName = c.fixedDestinationId
+            ? destinations.find(d => d.id === c.fixedDestinationId)?.name ?? 'Gestor'
+            : null;
+          return (
+          <div key={key} className="p-4 space-y-2">
             <div className="flex items-center gap-3">
               <button
-                onClick={() => setExpanded(expanded === c.companyId ? null : c.companyId)}
+                onClick={() => setExpanded(expanded === key ? null : key)}
                 className="flex-1 min-w-0 text-left"
               >
                 <p className="text-sm font-black text-gray-900 dark:text-white truncate">
@@ -174,6 +182,15 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
                   {c.rut || 'Sin RUT'} · {formatKg(c.totalKg)} kg · {c.certNumbers.length} CT
                 </p>
               </button>
+              {fixedName ? (
+                <span
+                  title="El CT indica a qué gestor se llevaron estos residuos"
+                  className="w-36 shrink-0 h-10 flex flex-col justify-center rounded-xl px-2 bg-primary/10 border border-primary/20 text-xs font-black text-primary"
+                >
+                  <span className="truncate">{fixedName}</span>
+                  <span className="text-[0.5625rem] font-bold uppercase tracking-wider text-primary/70">Según CT</span>
+                </span>
+              ) : (
               <select
                 value={assignment[c.companyId] ?? NONE}
                 onChange={e => setAssignment({ ...assignment, [c.companyId]: e.target.value || null })}
@@ -183,8 +200,9 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
                 <option value={NONE}>No incluir</option>
                 {destinations.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
               </select>
+              )}
             </div>
-            {expanded === c.companyId && (
+            {expanded === key && (
               <ul className="pl-1 space-y-1">
                 {c.materials.map(m => (
                   <li key={m.material} className="flex justify-between text-xs text-gray-600 dark:text-gray-300">
@@ -203,7 +221,8 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
               </ul>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* ── Resumen por gestor (lo que se va a guardar) ── */}
