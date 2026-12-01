@@ -451,7 +451,10 @@ const Admin: React.FC = () => {
                     title: `Certificado Gestión Mensual - ${monthName} ${selectedYearGen}`,
                     type: 'CGM',
                     verified: false,
-                    created_at: new Date(selectedYearGen, selectedMonthGen, 15).toISOString(),
+                    // Último día del mes certificado (a mediodía, para que no se corra de
+                    // día por zona horaria). Antes quedaba el 15 y el CGM aparecía
+                    // emitido a mitad del período que certifica.
+                    created_at: new Date(selectedYearGen, selectedMonthGen + 1, 0, 12, 0, 0).toISOString(),
                     metadata: { month: monthName, year: selectedYearGen, waste_details: group.items, generated_by: 'Admin Batch Process', cgm_number: cgmBaseNum + cgmIndex + 1, unregistered_client_id: isUnregistered ? uid : undefined, destinations: chosenDestinations }
                 });
                 cgmIndex++;
