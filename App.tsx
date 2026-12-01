@@ -10,6 +10,7 @@ import ForgotPassword from './screens/ForgotPassword';
 import ResetPassword from './screens/ResetPassword';
 import Onboarding from './screens/Onboarding';
 import Suspended from './screens/Suspended';
+import UpdateBanner from './components/UpdateBanner';
 
 // Lazy-loaded (only loaded when the user navigates to that route)
 const Dashboard    = lazy(() => import('./screens/Dashboard'));
@@ -126,6 +127,7 @@ const AppRoutes: React.FC = () => {
 
   return (
     <div className="min-h-dvh bg-[#f0f4f0] dark:bg-background-dark overflow-x-hidden transition-colors duration-300">
+      <UpdateBanner />
       {showOnboarding && <Onboarding onComplete={handleOnboardingComplete} />}
       <Suspense fallback={<PageLoader />}>
         <Routes>
