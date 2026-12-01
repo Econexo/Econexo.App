@@ -8,10 +8,32 @@
 const hasWord = (text: string, word: string): boolean =>
     new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`).test(text);
 
+/**
+ * Categorías del selector del CT (components/admin/types.ts → WASTE_CATEGORIES)
+ * que ya dicen exactamente qué residuo es. Si el operario eligió una de estas,
+ * manda ella: la descripción es texto libre y no debe reclasificar.
+ *
+ * Pasaba que "Plástico Film" con descripción "bolsas de PEAD", o "Plásticos" con
+ * "tapas hdpe", terminaban sumando como Plástico HDPE y el Panel mostraba kilos
+ * de HDPE que nadie había cargado como HDPE.
+ *
+ * Quedan fuera las genéricas, "Plásticos" (mixto) y "Otros": esas sí se afinan
+ * con la descripción, que es para lo que existen.
+ */
+const EXPLICIT_CATEGORIES = new Set([
+    'Cartón', 'Papel', 'Papel/Cartón', 'PET', 'Plástico HDPE', 'Plástico Film', 'Plástico PP',
+    'Vidrio', 'Metales', 'Aluminio', 'Electrónicos', 'Peligrosos', 'Orgánicos', 'Aceites',
+    'Madera', 'Textiles', 'Neumáticos', 'Domiciliarios', 'RESCON',
+]);
+
 export const normalizeMaterialType = (item: any): string => {
     // Obtener todos los campos relevantes
     const typeStr = item.waste_type || item.type || '';
     const descStr = item.description || '';
+
+    // Categoría elegida en el selector: se respeta tal cual.
+    const explicit = String(typeStr).trim();
+    if (EXPLICIT_CATEGORIES.has(explicit)) return explicit;
 
     // Normalizar: lowercase y quitar acentos
     const normalize = (str: string) => str.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");

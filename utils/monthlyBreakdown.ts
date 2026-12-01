@@ -3,7 +3,8 @@
 
 import { normalizeMaterialType, materialFactors, CO2_PER_TREE } from './materialCalculations';
 import { mapToRepCategory, REP_CATEGORY_LABELS } from './materialMapping';
-import { isValorized, summarizeByDestination, parseQuantity, type DestinationTotals } from './wasteClassification';
+import { isValorized, summarizeByDestination, parseQuantity, destinationOf, type DestinationTotals } from './wasteClassification';
+import { toTransportLabel } from './documentTypes';
 import { truncateTo, sumTruncated } from './formatKg';
 import type { MonthlyMaterialRow } from '../types';
 import type { XlsxSheet, XlsxValue } from './xlsx';
@@ -217,4 +218,53 @@ export function breakdownToSheet(summary: MonthlySummary, periodKey: string): Xl
   ];
   const all = [head, ...rows, total];
   return { name: periodLabel(periodKey), rows: all, boldRows: [0, all.length - 1], colWidths: [20, 16, 11, 18, 18, 22, 24] };
+}
+
+/** Un ítem de CT que suma a un residuo del mes. */
+export interface MaterialSource {
+  /** ISO del documento. */
+  createdAt: string;
+  certNumber: string;
+  /** Dueño del documento (el operario, si es un cliente manual). */
+  userId: string;
+  /** Cliente manual al que corresponde el retiro, si aplica. */
+  unregisteredClientId?: string;
+  kg: number;
+  /** Lo que dice el CT, tal cual: sirve para ver por qué cayó en este residuo. */
+  wasteType: string;
+  description: string;
+  destination: string;
+}
+
+/**
+ * De qué CT salen los kilos de un residuo en un mes. Para rastrear una cifra
+ * del Panel que no cuadra: un ítem mal clasificado, un kilo de más, un CT
+ * duplicado.
+ */
+export function materialSources(
+  docs: (CrDoc & { user_id?: string })[],
+  periodKey: string,
+  material: string,
+): MaterialSource[] {
+  const out: MaterialSource[] = [];
+  for (const doc of docs) {
+    if (periodKeyOf(doc.created_at) !== periodKey) continue;
+    const meta: any = doc.metadata ?? {};
+    for (const item of itemsOf(doc)) {
+      if (normalizeMaterialType(item) !== material) continue;
+      const kg = parseQuantity(item?.quantity);
+      if (kg <= 0) continue;
+      out.push({
+        createdAt: doc.created_at,
+        certNumber: toTransportLabel(meta.cert_number) || '',
+        userId: doc.user_id ?? '',
+        unregisteredClientId: meta.unregistered_client_id || undefined,
+        kg,
+        wasteType: String(item?.waste_type ?? item?.type ?? ''),
+        description: String(item?.description ?? ''),
+        destination: destinationOf(item),
+      });
+    }
+  }
+  return out.sort((a, b) => b.kg - a.kg || a.createdAt.localeCompare(b.createdAt));
 }

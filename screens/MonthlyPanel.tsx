@@ -10,13 +10,14 @@ import MonthlyClosure from '../components/admin/MonthlyClosure';
 import { supabase } from '../services/supabase';
 import { useToast } from '../components/ui/Toast';
 import { materialColor } from '../utils/materialCalculations';
-import { WASTE_DESTINATIONS } from '../utils/wasteClassification';
+import { WASTE_DESTINATIONS, DESTINATION_LABELS, type WasteDestination } from '../utils/wasteClassification';
 import { WEIGH_TICKET_TYPE, addTicketsToDestinations } from '../utils/weighTicket';
 import { formatKg, truncateTo, sumTruncated } from '../utils/formatKg';
 import { downloadXlsx } from '../utils/xlsx';
 import {
     buildMonthlyBreakdown,
     breakdownToSheet,
+    materialSources,
     emptySummary,
     monthOverMonth,
     periodKeyOf,
@@ -120,12 +121,19 @@ const MonthlyPanel: React.FC = () => {
         load();
     }, []);
 
-    const byPeriod = useMemo(() => {
-        const visibles = companyFilter === 'all'
-            ? allDocs
-            : allDocs.filter(d => d.user_id === companyFilter);
-        return buildMonthlyBreakdown(visibles as CrDoc[]);
-    }, [allDocs, companyFilter]);
+    const visibleDocs = useMemo(
+        () => (companyFilter === 'all' ? allDocs : allDocs.filter(d => d.user_id === companyFilter)),
+        [allDocs, companyFilter],
+    );
+    const byPeriod = useMemo(() => buildMonthlyBreakdown(visibleDocs as CrDoc[]), [visibleDocs]);
+
+    // CT que suman al residuo abierto: para rastrear una cifra que no cuadra.
+    const sources = useMemo(
+        () => (expanded ? materialSources(visibleDocs, period, expanded) : []),
+        [visibleDocs, period, expanded],
+    );
+    const companyNameOf = (userId: string, manualId?: string) =>
+        manualId ? 'Cliente manual' : companies.find(c => c.id === userId)?.name ?? '';
 
     const baseSummary = byPeriod.get(period) ?? emptySummary(period);
     // Los tickets de relleno o RESCON del mes suman al desglose por destino,
@@ -530,6 +538,30 @@ const MonthlyPanel: React.FC = () => {
                                                                 <p className="col-span-3 text-[0.625rem] text-gray-400 font-bold pt-0.5">
                                                                     Categoría Ley REP: {m.repCategory}
                                                                 </p>
+                                                            )}
+                                                            {sources.length > 0 && (
+                                                                <div className="col-span-3 pt-1 space-y-1.5">
+                                                                    <p className="text-[0.625rem] font-black uppercase tracking-wider text-gray-400">
+                                                                        De dónde salen estos kilos · {sources.length} ítem(s)
+                                                                    </p>
+                                                                    {sources.map((src, i) => (
+                                                                        <div key={i} className="rounded-xl bg-white/70 dark:bg-slate-800/70 border border-white/80 dark:border-white/10 px-2.5 py-2">
+                                                                            <div className="flex items-baseline justify-between gap-2">
+                                                                                <span className="text-xs font-black text-gray-900 dark:text-white truncate">
+                                                                                    {src.certNumber || 'Sin N° de CT'} · {new Date(src.createdAt).toLocaleDateString('es-CL')}
+                                                                                </span>
+                                                                                <span className="text-xs font-black tabular-nums shrink-0">{fmt(src.kg)} kg</span>
+                                                                            </div>
+                                                                            <p className="text-[0.6875rem] text-gray-500 dark:text-gray-400 leading-snug">
+                                                                                {[
+                                                                                    isAdmin ? companyNameOf(src.userId, src.unregisteredClientId) : '',
+                                                                                    `En el CT: «${src.wasteType || '—'}${src.description ? ` · ${src.description}` : ''}»`,
+                                                                                    src.destination !== 'valorizacion' ? DESTINATION_LABELS[src.destination as WasteDestination] : '',
+                                                                                ].filter(Boolean).join(' · ')}
+                                                                            </p>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
                                                             )}
                                                         </div>
                                                     )}

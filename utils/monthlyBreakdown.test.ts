@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildMonthlyBreakdown,
+  materialSources,
   breakdownToSheet,
   monthOverMonth,
   previousPeriod,
@@ -198,5 +199,25 @@ describe('destinos dentro del mes', () => {
 
     expect(mes.totalKg).toBe(5000);
     expect(mes.impact).toMatchObject({ co2: 0, water: 0, energy: 0, trees: 0 });
+  });
+});
+
+describe('materialSources', () => {
+  const docs = [
+    { user_id: 'a', created_at: '2026-10-05T15:00:00.000Z', metadata: { cert_number: 'CT N°:010', waste_details: [
+      { waste_type: 'Plástico HDPE', quantity: 180, description: 'bidones' },
+      { waste_type: 'Cartón', quantity: 20 },
+    ] } },
+    { user_id: 'b', created_at: '2026-10-06T15:00:00.000Z', metadata: { cert_number: 'CR N°:011', unregistered_client_id: 'm1', waste_details: [
+      { waste_type: 'Plásticos', quantity: '2,5', description: 'tapas hdpe' },
+    ] } },
+    { user_id: 'a', created_at: '2026-11-05T15:00:00.000Z', metadata: { waste_details: [{ waste_type: 'Plástico HDPE', quantity: 9 }] } },
+  ];
+
+  it('lista los ítems del mes que suman a ese residuo, el mayor primero', () => {
+    const rows = materialSources(docs as any, '2026-10', 'Plástico HDPE');
+    expect(rows.map(r => [r.certNumber, r.kg])).toEqual([['CT N°:010', 180], ['CT N°:011', 2.5]]);
+    expect(rows[1].unregisteredClientId).toBe('m1');
+    expect(rows[1].description).toBe('tapas hdpe');
   });
 });

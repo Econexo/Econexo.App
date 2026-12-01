@@ -258,3 +258,22 @@ describe('parseQuantity', () => {
     expect(t.total).toBe(25);
   });
 });
+
+describe('la categoría elegida en el CT manda sobre la descripción', () => {
+  it('Film con descripción "PEAD" sigue siendo Film, no HDPE', () => {
+    expect(normalizeMaterialType({ waste_type: 'Plástico Film', description: 'bolsas de PEAD' })).toBe('Plástico Film');
+    expect(normalizeMaterialType({ waste_type: 'Plástico PP', description: 'tapas hdpe' })).toBe('Plástico PP');
+    expect(normalizeMaterialType({ waste_type: 'Vidrio', description: 'frascos con tapa plástica' })).toBe('Vidrio');
+    expect(normalizeMaterialType({ waste_type: 'Cartón', description: 'cajas y papel' })).toBe('Cartón');
+  });
+
+  it('las genéricas sí se afinan con la descripción', () => {
+    expect(normalizeMaterialType({ waste_type: 'Plásticos', description: 'bidones HDPE' })).toBe('Plástico HDPE');
+    expect(normalizeMaterialType({ waste_type: 'Otros', description: 'botellas de vidrio' })).toBe('Vidrio');
+  });
+
+  it('los textos libres antiguos se siguen clasificando como antes', () => {
+    expect(normalizeMaterialType({ waste_type: 'Bidones PEAD' })).toBe('Plástico HDPE');
+    expect(normalizeMaterialType({ waste_type: 'Cartón corrugado' })).toBe('Cartón');
+  });
+});
