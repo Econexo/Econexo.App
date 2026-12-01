@@ -8,6 +8,7 @@ import {
   closureTotalKg,
   closureToSheet,
   outsideClosureKg,
+  reconcileClosure,
   UNKNOWN_COMPANY_NAME,
   type ClosureDoc,
   type CompanyInfo,
@@ -321,5 +322,64 @@ describe('gestor del CT igual al asignado', () => {
     expect(gcr).toHaveLength(1);
     expect(gcr[0].materials).toEqual([{ material: 'Cartón', kg: 15 }]);
     expect(gcr[0].certNumbers).toEqual(['CT N°:001', 'CT N°:002']);
+  });
+});
+
+describe('empresa que aparece después de cerrar el mes', () => {
+  const soloB = buildClosureCompanies([
+    retiro('2026-09-10', 'empB', [{ waste_type: 'Vidrio', quantity: 1 }]),
+  ], directory, '2026-09');
+  const ambas = buildClosureCompanies([
+    retiro('2026-09-10', 'empA', [{ waste_type: 'Plástico HDPE', quantity: 30 }]),
+    retiro('2026-09-10', 'empB', [{ waste_type: 'Vidrio', quantity: 1 }]),
+  ], directory, '2026-09');
+  const agosto = stored({ period: '2026-08', destination_id: 'gcr', companies: [ambas[0]] });
+
+  it('no queda en «No incluir»: toma el gestor de meses anteriores', () => {
+    // Se cerró septiembre cuando solo existía empB; después se emitió el CT de empA.
+    const septiembre = stored({
+      period: '2026-09', destination_id: 'gcr', companies: soloB,
+      fingerprint: snapshotFingerprint(soloB),
+    });
+    expect(defaultAssignment(ambas, [agosto, septiembre], ['gcr'], '2026-09'))
+      .toEqual({ empA: 'gcr', empB: 'gcr' });
+  });
+
+  it('si existía al cerrar y se dejó fuera, sigue fuera', () => {
+    const septiembre = stored({
+      period: '2026-09', destination_id: 'gcr', companies: [ambas[1]],
+      fingerprint: snapshotFingerprint(ambas),
+    });
+    expect(defaultAssignment(ambas, [agosto, septiembre], ['gcr'], '2026-09').empA).toBeNull();
+  });
+});
+
+describe('reconcileClosure', () => {
+  const docs = [
+    retiro('2026-10-05', 'empA', [{ waste_type: 'Plástico HDPE', quantity: 40.27 }, { waste_type: 'Cartón', quantity: 10 }]),
+    retiro('2026-10-06', 'empB', [{ waste_type: 'Plástico HDPE', quantity: 25 }]),
+    retiro('2026-10-07', 'empB', [{ waste_type: 'Plástico HDPE', quantity: 5, destination: 'relleno_sanitario' }]),
+  ];
+  const companies = buildClosureCompanies(docs, directory, '2026-10');
+  const recon = reconcileClosure(docs, companies, { empA: 'gcr', empB: null }, '2026-10');
+  const hdpe = recon.rows.find(r => r.material === 'Plástico HDPE')!;
+
+  it('explica cada kilo del Panel: enviado, sin incluir, fuera de valorización', () => {
+    expect(hdpe.panelKg).toBe(70.27);
+    expect(hdpe.sentKg).toBe(40.2);
+    expect(hdpe.excludedKg).toBe(25);
+    expect(hdpe.outsideKg).toBe(5);
+    // Solo queda el truncado del decimal.
+    expect(hdpe.roundingKg).toBe(0.07);
+  });
+
+  it('lista las empresas en «No incluir» con sus kilos', () => {
+    expect(recon.excludedCompanies).toEqual([{ name: 'Beta Ltda', kg: 25 }]);
+  });
+
+  it('una empresa que solo tiene relleno igual cuenta en el cuadre', () => {
+    const soloRelleno = [retiro('2026-10-08', 'empB', [{ waste_type: 'Plástico HDPE', quantity: 3, destination: 'relleno_sanitario' }])];
+    const r = reconcileClosure(soloRelleno, buildClosureCompanies(soloRelleno, directory, '2026-10'), {}, '2026-10');
+    expect(r.rows).toEqual([expect.objectContaining({ material: 'Plástico HDPE', panelKg: 3, outsideKg: 3, roundingKg: 0 })]);
   });
 });
