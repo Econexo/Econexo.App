@@ -3,6 +3,7 @@ import { formatKg as fmtKg, sumTruncated } from '../utils/formatKg';
 import autoTable from 'jspdf-autotable';
 import { ECONEXO_SIGNATURE, ECONEXO_LOGO, ECONEXO_WATERMARK, REPORT_HEADER_BG, ECONEXO_FULL_LOGO, ECONEXO_FULL_LOGO_V2, PHONE_ICON, PHONE_ICON_V2, ECONEXO_LOGO_CGM, CGM_FOOTER_BAR } from './constants';
 import { materialFactors, normalizeMaterialType } from '../utils/materialCalculations';
+import { parseQuantity } from '../utils/wasteClassification';
 import { resolveTransportResolution, TransporterInfo } from '../utils/transportistas';
 
 /**
@@ -1250,7 +1251,9 @@ export const generateCGM = (client: CompanyData, items: WasteItem[], month: stri
     let totalKg = 0;
     items.forEach(i => {
         const cat = normalizeMaterialType(i);
-        const q = Number(i.quantity) || 0;
+        // parseQuantity y no Number(): un kilo guardado como texto con coma
+        // ("120,5") daba NaN y desaparecía del CGM sin aviso.
+        const q = parseQuantity(i.quantity);
         totalKg += q;
         if (categories[cat]) categories[cat].qty += q;
         else categories['Otros'].qty += q;
