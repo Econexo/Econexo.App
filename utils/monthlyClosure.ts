@@ -277,9 +277,30 @@ export function groupByDestination(
 }
 
 /**
+ * Filas (closureEntryKey) que existían cuando se guardó el cierre del mes. Se
+ * leen de la huella, que se calcula sobre TODAS las filas, incluidas las que
+ * quedaron en «No incluir». null si no se puede leer.
+ */
+function entriesAtClose(fingerprint: string): Set<string> | null {
+  try {
+    const parsed = JSON.parse(fingerprint);
+    if (!Array.isArray(parsed)) return null;
+    return new Set(parsed.map((row: any) => String(row?.[0])));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Gestor sugerido para cada empresa. Si el mes ya se cerró, manda ese cierre:
  * lo que quedó fuera sigue fuera. Si no, el del cierre anterior más reciente en
  * que aparece la empresa, siempre que ese gestor siga activo.
+ *
+ * Excepción: una empresa que no existía en el mes cuando se cerró (su CT se
+ * emitió o se corrigió después) no se dejó fuera a propósito. Antes quedaba en
+ * «No incluir» sin que nadie lo decidiera y sus kilos desaparecían del cierre;
+ * ahora recibe la sugerencia de meses anteriores, como si el mes no estuviera
+ * cerrado.
  */
 export function defaultAssignment(
   companies: ClosureCompany[],
@@ -288,18 +309,122 @@ export function defaultAssignment(
   periodKey: string,
 ): Assignment {
   const active = new Set(activeDestinationIds);
-  const thisMonth = closures.filter(c => c.period === periodKey);
-  const ordered = (thisMonth.length > 0 ? thisMonth : closures.filter(c => c.period < periodKey))
-    .sort((a, b) => b.period.localeCompare(a.period) || b.closed_at.localeCompare(a.closed_at));
+  const byRecent = (a: StoredClosure, b: StoredClosure) =>
+    b.period.localeCompare(a.period) || b.closed_at.localeCompare(a.closed_at);
+  const thisMonth = closures.filter(c => c.period === periodKey).sort(byRecent);
+  const earlier = closures.filter(c => c.period < periodKey).sort(byRecent);
+  const knownAtClose = thisMonth.length > 0 ? entriesAtClose(thisMonth[0].fingerprint) : null;
 
   const out: Assignment = {};
   for (const company of companies) {
     // Las filas con gestor fijo no se asignan.
     if (company.fixedDestinationId) continue;
-    const last = ordered.find(c => c.companies.some(x => x.companyId === company.companyId && !x.fixedDestinationId));
+    const isNewSinceClose = thisMonth.length > 0 && knownAtClose !== null && !knownAtClose.has(company.companyId);
+    const source = thisMonth.length > 0 && !isNewSinceClose ? thisMonth : earlier;
+    const last = source.find(c => c.companies.some(x => x.companyId === company.companyId && !x.fixedDestinationId));
     out[company.companyId] = last && active.has(last.destination_id) ? last.destination_id : null;
   }
   return out;
+}
+
+/** Un residuo del mes y a dónde fueron a parar sus kilos. */
+export interface ReconRow {
+  material: string;
+  /** Kilos del mes, todos los destinos: la cifra de la tabla del Panel. */
+  panelKg: number;
+  /** En el cierre, repartido entre los gestores. */
+  sentKg: number;
+  /** Valorizado, pero de empresas en «No incluir». */
+  excludedKg: number;
+  /** RESCON o relleno sanitario: nunca va al gestor. */
+  outsideKg: number;
+  /** Lo que no explican las otras columnas (truncado de decimales). */
+  roundingKg: number;
+}
+
+export interface ClosureReconciliation {
+  rows: ReconRow[];
+  /** Empresas en «No incluir» y cuánto dejan fuera. */
+  excludedCompanies: { name: string; kg: number }[];
+  totals: Omit<ReconRow, 'material'>;
+}
+
+/**
+ * Cuadra el mes contra el Panel Mensual: por residuo, cuánto va a los gestores
+ * y por qué falta el resto. Sin esto, un peso del Panel que no aparecía en el
+ * cierre (una empresa en «No incluir», un ítem marcado relleno) no se podía
+ * rastrear.
+ *
+ * `panelKg` se suma igual que el Panel (redondeo a 2 decimales del total) y el
+ * cierre trunca ítem por ítem: la diferencia, de décimas, va en `roundingKg`.
+ */
+export function reconcileClosure(
+  docs: ClosureDoc[],
+  companies: ClosureCompany[],
+  assignment: Assignment,
+  periodKey: string,
+): ClosureReconciliation {
+  const [year, month] = periodKey.split('-').map(Number);
+  const range = monthRange(year, month - 1);
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+
+  const panel: Record<string, number> = {};
+  const outside: Record<string, number[]> = {};
+  for (const doc of docs) {
+    if (!isWithin(doc.created_at, range)) continue;
+    for (const item of wasteItemsOf(doc)) {
+      const qty = parseQuantity(item?.quantity);
+      if (qty <= 0) continue;
+      const material = normalizeMaterialType(item);
+      panel[material] = round2((panel[material] ?? 0) + qty);
+      if (destinationOf(item) !== 'valorizacion') (outside[material] ??= []).push(qty);
+    }
+  }
+
+  const sent: Record<string, number[]> = {};
+  const excluded: Record<string, number[]> = {};
+  const excludedByCompany = new Map<string, { name: string; kg: number[] }>();
+  for (const company of companies) {
+    const dest = company.fixedDestinationId ?? assignment[company.companyId];
+    for (const m of company.materials) {
+      ((dest ? sent : excluded)[m.material] ??= []).push(m.kg);
+    }
+    if (!dest) {
+      const entry = excludedByCompany.get(company.companyId) ?? { name: company.name, kg: [] };
+      entry.kg.push(company.totalKg);
+      excludedByCompany.set(company.companyId, entry);
+    }
+  }
+
+  const rows: ReconRow[] = Object.keys(panel).map(material => {
+    const sentKg = sumTruncated(sent[material] ?? []);
+    const excludedKg = sumTruncated(excluded[material] ?? []);
+    const outsideKg = sumTruncated(outside[material] ?? []);
+    const rest = round2(panel[material] - sentKg - excludedKg - outsideKg);
+    return {
+      material,
+      panelKg: panel[material],
+      sentKg,
+      excludedKg,
+      outsideKg,
+      roundingKg: Math.abs(rest) < 0.0001 ? 0 : rest,
+    };
+  }).sort((a, b) => b.panelKg - a.panelKg || byText(a.material, b.material));
+
+  const sum = (pick: (r: ReconRow) => number) => round2(rows.reduce((acc, r) => acc + pick(r), 0));
+  return {
+    rows,
+    excludedCompanies: [...excludedByCompany.values()]
+      .map(c => ({ name: c.name, kg: sumTruncated(c.kg) }))
+      .sort((a, b) => b.kg - a.kg || byText(a.name, b.name)),
+    totals: {
+      panelKg: sum(r => r.panelKg),
+      sentKg: sum(r => r.sentKg),
+      excludedKg: sum(r => r.excludedKg),
+      outsideKg: sum(r => r.outsideKg),
+      roundingKg: sum(r => r.roundingKg),
+    },
+  };
 }
 
 /** Gestores que tenían cierre en el período y ya no reciben ninguna empresa. */

@@ -12,6 +12,7 @@ import {
   defaultAssignment,
   groupByDestination,
   outsideClosureKg,
+  reconcileClosure,
   snapshotFingerprint,
   type Assignment,
   type ClosureDoc,
@@ -84,6 +85,13 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
 
   const groups = useMemo(() => groupByDestination(companies, assignment), [companies, assignment]);
   const excluded = companies.filter(c => !c.fixedDestinationId && !assignment[c.companyId]);
+  // Cuadre contra el Panel Mensual: dónde quedó cada kilo del mes.
+  const recon = useMemo(
+    () => reconcileClosure(docs, companies, assignment, period),
+    [docs, companies, assignment, period],
+  );
+  const [showRecon, setShowRecon] = useState(false);
+  const reconHasGap = recon.totals.excludedKg > 0;
 
   const closedAt = periodClosures[0]?.closed_at;
   const changedSinceClose = periodClosures.length > 0 && periodClosures[0].fingerprint !== fingerprint;
@@ -237,7 +245,9 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
           </div>
         ))}
         {excluded.length > 0 && (
-          <p className="text-xs text-gray-400">{excluded.length} empresa(s) sin incluir</p>
+          <p className="text-xs font-bold text-amber-600">
+            {excluded.length} empresa(s) sin incluir · {formatKg(recon.totals.excludedKg)} kg valorizados quedan fuera del cierre
+          </p>
         )}
         {(outside.rescon > 0 || outside.relleno_sanitario > 0) && (
           <p className="text-xs text-gray-400">
@@ -250,10 +260,76 @@ const MonthlyClosure: React.FC<{ docs: ClosureDoc[]; period: string }> = ({ docs
         )}
       </div>
 
+      {/* ── Cuadre con el Panel Mensual ── */}
+      <div className={`${card} p-5 space-y-3`}>
+        <button
+          onClick={() => setShowRecon(!showRecon)}
+          className="w-full flex items-center justify-between gap-3 text-left"
+          aria-expanded={showRecon}
+        >
+          <span className="min-w-0">
+            <span className="block text-[0.6875rem] font-black uppercase tracking-wider text-gray-400">Cuadre con el Panel Mensual</span>
+            <span className={`block text-sm font-black ${reconHasGap ? 'text-amber-600' : 'text-gray-900 dark:text-white'}`}>
+              Panel {formatKg(recon.totals.panelKg)} kg · en el cierre {formatKg(recon.totals.sentKg)} kg
+            </span>
+          </span>
+          <span className="material-symbols-outlined text-gray-400 shrink-0">{showRecon ? 'expand_less' : 'expand_more'}</span>
+        </button>
+        {showRecon && (
+          <div className="space-y-3">
+            <p className="text-xs text-gray-500">
+              Cada kilo del Panel está en el cierre, en una empresa sin incluir o fuera de valorización (RESCON / relleno).
+              La diferencia de redondeo viene de truncar cada CT a un decimal.
+            </p>
+            <div className="overflow-x-auto -mx-1">
+              <table className="w-full text-xs tabular-nums">
+                <thead>
+                  <tr className="text-[0.625rem] uppercase tracking-wider text-gray-400 text-right">
+                    <th className="text-left font-black py-1 px-1">Residuo</th>
+                    <th className="font-black py-1 px-1">Panel</th>
+                    <th className="font-black py-1 px-1">Cierre</th>
+                    <th className="font-black py-1 px-1">Sin incluir</th>
+                    <th className="font-black py-1 px-1">Relleno / RESCON</th>
+                    <th className="font-black py-1 px-1">Redondeo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-white/5">
+                  {recon.rows.map(r => (
+                    <tr key={r.material} className="text-right text-gray-700 dark:text-gray-200">
+                      <td className="text-left font-bold py-1.5 px-1">{r.material}</td>
+                      <td className="py-1.5 px-1">{formatKg(r.panelKg)}</td>
+                      <td className="py-1.5 px-1 font-bold">{formatKg(r.sentKg)}</td>
+                      <td className={`py-1.5 px-1 ${r.excludedKg > 0 ? 'font-black text-amber-600' : 'text-gray-400'}`}>{formatKg(r.excludedKg)}</td>
+                      <td className={`py-1.5 px-1 ${r.outsideKg > 0 ? '' : 'text-gray-400'}`}>{formatKg(r.outsideKg)}</td>
+                      <td className="py-1.5 px-1 text-gray-400">{formatKg(r.roundingKg)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {recon.excludedCompanies.length > 0 && (
+              <div className="rounded-2xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/40 p-3 space-y-1">
+                <p className="text-xs font-black text-amber-700 dark:text-amber-400">Empresas en «No incluir»</p>
+                {recon.excludedCompanies.map(c => (
+                  <p key={c.name} className="flex justify-between text-xs text-amber-800 dark:text-amber-300">
+                    <span className="truncate pr-2">{c.name}</span><span className="font-bold shrink-0">{formatKg(c.kg)} kg</span>
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* ── Descargas del cierre guardado ── */}
       {periodClosures.length > 0 && (
         <div className={`${card} p-5 space-y-3`}>
           <p className="text-[0.6875rem] font-black uppercase tracking-wider text-gray-400">Descargar cierre guardado</p>
+          {changedSinceClose && (
+            <p className="text-xs font-bold text-amber-600">
+              Estos archivos son del cierre guardado y no traen los CT emitidos o corregidos después. Vuelve a cerrar el mes para actualizarlos.
+            </p>
+          )}
           {periodClosures.map(c => (
             <div key={c.id} className="flex items-center justify-between gap-2">
               <span className="text-sm font-bold text-gray-900 dark:text-white truncate">
