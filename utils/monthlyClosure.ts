@@ -18,6 +18,8 @@ export interface ClosureDoc {
     waste_details?: unknown;
     cert_number?: string;
     unregistered_client_id?: string;
+    /** Retiro comunitario (CRC): nombre de la comunidad o institución. */
+    community_name?: string;
   } | null;
 }
 
@@ -85,8 +87,22 @@ export const UNKNOWN_COMPANY_NAME = 'Empresa sin ficha';
  * Los retiros de clientes manuales quedan a nombre del operario que los emitió;
  * la empresa real está en `unregistered_client_id`.
  */
-export const companyIdOf = (doc: ClosureDoc): string =>
-  doc.metadata?.unregistered_client_id || doc.user_id;
+export const companyIdOf = (doc: ClosureDoc): string => {
+  if (doc.metadata?.unregistered_client_id) return doc.metadata.unregistered_client_id;
+  // Los retiros comunitarios (CRC) también quedan a nombre del admin que los
+  // emite. Sin esto, todas las comunidades del mes —la Corporación Municipal
+  // incluida— se sumaban en una sola fila con el nombre del admin, que nadie
+  // reconocía en el cierre y solía quedar en «No incluir».
+  const community = communityNameOf(doc);
+  if (community) return `comunidad:${community.toLocaleLowerCase('es').replace(/\s+/g, ' ')}`;
+  return doc.user_id;
+};
+
+/** Nombre de la comunidad de un retiro comunitario, o '' si no lo es. */
+export function communityNameOf(doc: ClosureDoc): string {
+  const name = doc.metadata?.community_name;
+  return typeof name === 'string' ? name.trim() : '';
+}
 
 const byText = (a: string, b: string) => a.localeCompare(b, 'es', { numeric: true });
 
@@ -131,6 +147,8 @@ export function buildClosureCompanies(
     companyId: string;
     fixed: string | null;
     isManual: boolean;
+    /** Nombre a usar si la empresa no está en el directorio (comunidades). */
+    fallbackName: string;
     // Cantidades por material, sin sumar: se truncan una a una, como en el CT.
     quantities: Record<string, number[]>;
     certs: Set<string>;
@@ -157,7 +175,8 @@ export function buildClosureCompanies(
     if (lines.length === 0) continue;
 
     const id = companyIdOf(doc);
-    const isManual = !!doc.metadata?.unregistered_client_id;
+    const community = communityNameOf(doc);
+    const isManual = !!doc.metadata?.unregistered_client_id || !!community;
     const cert = toTransportLabel(doc.metadata?.cert_number);
     for (const { material, qty, destination, gestor } of lines) {
       if (destination !== 'valorizacion') {
@@ -170,7 +189,7 @@ export function buildClosureCompanies(
       const key = closureEntryKey({ companyId: id, fixedDestinationId: gestor ?? undefined });
       let bucket = buckets.get(key);
       if (!bucket) {
-        bucket = { companyId: id, fixed: gestor, isManual, quantities: {}, certs: new Set() };
+        bucket = { companyId: id, fixed: gestor, isManual, fallbackName: community, quantities: {}, certs: new Set() };
         buckets.set(key, bucket);
       }
       (bucket.quantities[material] ??= []).push(qty);
@@ -191,7 +210,7 @@ export function buildClosureCompanies(
 
     companies.push({
       companyId: bucket.companyId,
-      name: info?.name || UNKNOWN_COMPANY_NAME,
+      name: info?.name || bucket.fallbackName || UNKNOWN_COMPANY_NAME,
       rut: info?.rut || '',
       isManual: info?.isManual ?? bucket.isManual,
       materials,

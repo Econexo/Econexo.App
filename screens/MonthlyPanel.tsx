@@ -132,8 +132,8 @@ const MonthlyPanel: React.FC = () => {
         () => (expanded ? materialSources(visibleDocs, period, expanded) : []),
         [visibleDocs, period, expanded],
     );
-    const companyNameOf = (userId: string, manualId?: string) =>
-        manualId ? 'Cliente manual' : companies.find(c => c.id === userId)?.name ?? '';
+    const companyNameOf = (userId: string, manualId?: string, community?: string) =>
+        community ? `${community} (comunitario)` : manualId ? 'Cliente manual' : companies.find(c => c.id === userId)?.name ?? '';
 
     const baseSummary = byPeriod.get(period) ?? emptySummary(period);
     // Los tickets de relleno o RESCON del mes suman al desglose por destino,
@@ -554,7 +554,7 @@ const MonthlyPanel: React.FC = () => {
                                                                             </div>
                                                                             <p className="text-[0.6875rem] text-gray-500 dark:text-gray-400 leading-snug">
                                                                                 {[
-                                                                                    isAdmin ? companyNameOf(src.userId, src.unregisteredClientId) : '',
+                                                                                    isAdmin ? companyNameOf(src.userId, src.unregisteredClientId, src.communityName) : '',
                                                                                     `En el CT: «${src.wasteType || '—'}${src.description ? ` · ${src.description}` : ''}»`,
                                                                                     src.destination !== 'valorizacion' ? DESTINATION_LABELS[src.destination as WasteDestination] : '',
                                                                                 ].filter(Boolean).join(' · ')}

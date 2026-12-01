@@ -383,3 +383,31 @@ describe('reconcileClosure', () => {
     expect(r.rows).toEqual([expect.objectContaining({ material: 'Plástico HDPE', panelKg: 3, outsideKg: 3, roundingKg: 0 })]);
   });
 });
+
+describe('retiros comunitarios (CRC)', () => {
+  const docs = [
+    retiro('2026-10-10', 'admin1', [{ waste_type: 'Plástico HDPE', quantity: 176 }],
+      { cert_number: 'CRC N°:004', community_name: 'Corporación Municipal' }),
+    retiro('2026-10-12', 'admin1', [{ waste_type: 'Vidrio', quantity: 30 }],
+      { cert_number: 'CRC N°:005', community_name: 'Junta Vecinal 12' }),
+    retiro('2026-10-12', 'admin1', [{ waste_type: 'Cartón', quantity: 5 }], { cert_number: 'CT N°:050' }),
+  ];
+  const dir = { ...directory, admin1: { name: 'EcoNexo SpA', rut: '1-9', isManual: false } };
+
+  it('cada comunidad sale con su nombre, no sumada a la ficha del admin', () => {
+    const companies = buildClosureCompanies(docs, dir, '2026-10');
+    expect(companies.map(c => [c.name, c.totalKg])).toEqual([
+      ['Corporación Municipal', 176],
+      ['EcoNexo SpA', 5],
+      ['Junta Vecinal 12', 30],
+    ]);
+    expect(companies.find(c => c.name === 'Corporación Municipal')!.certNumbers).toEqual(['CRC N°:004']);
+  });
+
+  it('se puede asignar a un gestor como cualquier empresa', () => {
+    const companies = buildClosureCompanies(docs, dir, '2026-10');
+    const corp = companies.find(c => c.name === 'Corporación Municipal')!;
+    const groups = groupByDestination(companies, { [corp.companyId]: 'gcr' });
+    expect(groups.get('gcr')!.map(c => c.name)).toEqual(['Corporación Municipal']);
+  });
+});

@@ -229,6 +229,8 @@ export interface MaterialSource {
   userId: string;
   /** Cliente manual al que corresponde el retiro, si aplica. */
   unregisteredClientId?: string;
+  /** Comunidad del retiro comunitario (CRC), si aplica. */
+  communityName?: string;
   kg: number;
   /** Lo que dice el CT, tal cual: sirve para ver por qué cayó en este residuo. */
   wasteType: string;
@@ -259,6 +261,7 @@ export function materialSources(
         certNumber: toTransportLabel(meta.cert_number) || '',
         userId: doc.user_id ?? '',
         unregisteredClientId: meta.unregistered_client_id || undefined,
+        communityName: typeof meta.community_name === 'string' && meta.community_name.trim() ? meta.community_name.trim() : undefined,
         kg,
         wasteType: String(item?.waste_type ?? item?.type ?? ''),
         description: String(item?.description ?? ''),
